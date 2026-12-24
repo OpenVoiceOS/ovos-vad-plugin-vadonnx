@@ -1,12 +1,14 @@
 """Compare the tables and examples in the pages with the source files.
 
 Standard library only, and nothing of the package is imported or run. The model
-names are compared with the vadonnx registry when its source is present: in
-``$VADONNX_SRC`` (a vadonnx checkout) or in an installed vadonnx.
+names, frames, default thresholds, licences and the default provider are compared
+with the vadonnx source when it is present: in ``$VADONNX_SRC`` (a vadonnx
+checkout) or in an installed vadonnx.
 """
 import ast
 import importlib.util
 import json
+import operator
 import os
 import re
 import sys
@@ -17,6 +19,13 @@ ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = "ovos-vad-plugin-vadonnx"
 # read from the plugin section by VADEngine and OVOSVADFactory, not by this package
 BASE_KEYS = {"padding_duration_ms", "frame_duration_ms", "thresh", "fallback_module"}
+# defaults of VADEngine in ovos_plugin_manager/templates/vad.py
+TRIM_DEFAULTS = {"padding_duration_ms": "300", "frame_duration_ms": "30", "thresh": "0.8"}
+# licence identifier in the vadonnx registry -> name in docs/models.md
+LICENCES = {"MIT": "MIT", "Apache-2.0": "Apache-2.0",
+            "Apache-2.0 with TEN additional conditions": "Apache-2.0 with additional conditions",
+            "FunASR Model License 1.1": "FunASR Model Open Source License",
+            "NVIDIA-OpenModelLicense": "NVIDIA Open Model License"}
 
 errors = []
 
@@ -43,6 +52,50 @@ def rows(page, first_header):
 def blocks(page, lang):
     text = (ROOT / page).read_text(encoding="utf-8")
     return re.findall(rf"^```{lang}\n(.*?)^```", text, re.S | re.M)
+
+
+def assignments(tree):
+    """Module level ``name = value`` nodes of a parsed source file."""
+    out = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            out[node.targets[0].id] = node.value
+        elif isinstance(node, ast.AnnAssign):
+            out[node.target.id] = node.value
+    return out
+
+
+def parse(path):
+    return ast.parse(path.read_text(encoding="utf-8"))
+
+
+def number(node, names):
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        return number(names[node.id], names)
+    ops = {ast.Add: operator.add, ast.Div: operator.truediv}
+    return ops[type(node.op)](number(node.left, names), number(node.right, names))
+
+
+def fields(node, names):
+    """Keyword arguments of a registry entry: a call, ``replace(...)``, a name or ``x.field``."""
+    if isinstance(node, ast.Name):
+        return fields(names[node.id], names)
+    if isinstance(node, ast.Attribute):
+        return fields(fields(node.value, names)[node.attr], names)
+    own = {k.arg: k.value for k in node.keywords if k.arg}
+    if getattr(node.func, "id", "") == "replace":
+        return {**fields(node.args[0], names), **own}
+    return own
+
+
+def init_default(tree, argument):
+    """Value of a keyword-only argument default of the ``__init__`` of a backend."""
+    init = next(n for n in ast.walk(tree)
+                if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+    defaults = {a.arg: d for a, d in zip(init.args.kwonlyargs, init.args.kw_defaults)}
+    return number(defaults[argument], assignments(tree))
 
 
 source = (ROOT / "ovos_vad_plugin_vadonnx/__init__.py").read_text(encoding="utf-8")
@@ -109,27 +162,56 @@ for member, _ in rows("docs/python.md", "Member"):
     name = member.strip("`").split("(")[0]
     check(name in members, f"docs/python.md: VadonnxVAD has no {name}")
 
-# model names, against the vadonnx registry
-documented = [r[0].strip("`") for r in rows("docs/models.md", "Model")]
-registry = None
+# silence trimming table
+trim = {r[0].strip("`"): r[1] for r in rows("docs/speech-detection.md", "Key")}
+check(trim == TRIM_DEFAULTS, f"docs/speech-detection.md trimming table is {trim}")
+
+# block lengths: every model row agrees with the row of its family
+families = {r[0].strip("`"): r[1] for r in rows("docs/speech-detection.md", "Model family")}
+model_rows = {r[0].strip("`"): r[1:] for r in rows("docs/models.md", "Model")}
+for name, (_, block, _, _) in model_rows.items():
+    expected = families.get(name.split("-")[0], "none")
+    check(block == expected, f"{name}: block {block} in docs/models.md, {expected} "
+          "in docs/speech-detection.md")
+missing = set(families) - {name.split("-")[0] for name in model_rows}
+check(not missing, f"block families with no model row: {sorted(missing)}")
+
+# model table, against the vadonnx source
+package = None
 if os.environ.get("VADONNX_SRC"):
-    registry = Path(os.environ["VADONNX_SRC"]) / "vadonnx/registry.py"
+    package = Path(os.environ["VADONNX_SRC"]) / "vadonnx"
 else:
     spec = importlib.util.find_spec("vadonnx")
     if spec and spec.origin:
-        registry = Path(spec.origin).parent / "registry.py"
-if registry:
-    builtin = next(n.value for n in ast.parse(registry.read_text(encoding="utf-8")).body
-                   if isinstance(n, ast.AnnAssign) and n.target.id == "BUILTIN")
-    names = {k.value for k in builtin.keys}
-    check(set(documented) == names,
-          f"docs/models.md differs from vadonnx: {sorted(set(documented) ^ names)}")
-    model_result = f"{len(documented)} model names compared with {registry}"
+        package = Path(spec.origin).parent
+if package:
+    registry = assignments(parse(package / "registry.py"))
+    entries = {k.value: v for k, v in zip(registry["BUILTIN"].keys, registry["BUILTIN"].values)}
+    check(set(model_rows) == set(entries),
+          f"docs/models.md differs from vadonnx: {sorted(set(model_rows) ^ set(entries))}")
+    for name in sorted(set(model_rows) & set(entries)):
+        model = fields(entries[name], registry)
+        signature = fields(model["signature"], registry)
+        frame = number(signature["frame_size"], registry) / number(signature["sample_rate"], registry)
+        backend = model["backend"].value if "backend" in model else "onnx"
+        path = package / ("onnx_backend.py" if backend == "onnx" else f"backends/{backend}.py")
+        source_row = [f"{round(frame * 1000)} ms",
+                      str(init_default(parse(path), "threshold")),
+                      LICENCES.get(model["license"].value, model["license"].value)]
+        page_row = [model_rows[name][0], model_rows[name][2], model_rows[name][3]]
+        check(page_row == source_row,
+              f"{name}: frame, threshold, licence are {page_row}, vadonnx has {source_row}")
+    provider = next(n.values[1].elts[0].value
+                    for n in ast.walk(parse(package / "onnx_backend.py"))
+                    if isinstance(n, ast.BoolOp) and getattr(n.values[0], "id", "") == "providers")
+    check(table.get("providers") == f'`["{provider}"]`',
+          f"README default providers {table.get('providers')} != {provider}")
+    model_result = f"{len(model_rows)} model rows compared with {package}"
 else:
-    model_result = "model names not compared: no vadonnx source (set VADONNX_SRC)"
+    model_result = "model table not compared: no vadonnx source (set VADONNX_SRC)"
 
 print(f"{len(keys)} config keys, default model {default_model}, {json_count} JSON blocks, "
-      f"{python_count} Python blocks; {model_result}")
+      f"{python_count} Python blocks, {len(trim)} trimming keys; {model_result}")
 for error in errors:
     print(f"DIFF {error}")
 sys.exit(1 if errors else 0)

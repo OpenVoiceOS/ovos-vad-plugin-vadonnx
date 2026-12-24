@@ -61,8 +61,9 @@ the VAD reports speech, so a late answer also delays the wake word.
 ## Silence trimming
 
 `extract_speech(audio)` returns the first section of speech in a longer recording. The
-ovos-dinkum-listener calls it when `listener.remove_silence` is true and the STT plugin
-is not a streaming plugin.
+ovos-dinkum-listener calls it when `listener.remove_silence` is true, the STT plugin is not
+a streaming plugin and the recording is longer than 1 second. When there is no result, or
+the result is shorter than 1 second, the listener uses the full recording.
 
 The method resets the model before and after the pass. It splits the audio into trimming
 frames and keeps a window of the last `padding_duration_ms` of them. Speech starts when

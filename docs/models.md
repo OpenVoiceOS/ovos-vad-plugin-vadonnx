@@ -89,7 +89,9 @@ The files stay in `cache_dir`. Its default is `$XDG_DATA_HOME/vadonnx`, or
 `~/.local/share/vadonnx` when `XDG_DATA_HOME` is not set.
 
 To load a different VAD plugin when this plugin fails to load, set `fallback_module` in
-the plugin section. ovos-plugin-manager reads this key.
+the plugin section to the name of that plugin. The `VAD` section must also have a section
+with the name of that plugin, which can be empty (`{}`). ovos-plugin-manager ignores the
+key when that section is missing.
 
 ## Custom ONNX files
 
