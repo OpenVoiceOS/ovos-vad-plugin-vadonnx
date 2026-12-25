@@ -25,8 +25,8 @@ git clone https://github.com/OpenVoiceOS/ovos-vad-plugin-vadonnx
 uv pip install --prerelease=allow ./ovos-vad-plugin-vadonnx
 ```
 
-`--prerelease=allow` is necessary because the plugin needs `vadonnx>=0.1.1a1`. Every
-vadonnx release that meets this requirement is a prerelease.
+The plugin needs `vadonnx>=0.1.1a1`, and every vadonnx release that meets this requirement
+is a prerelease. `--prerelease=allow` lets uv install prereleases.
 
 The `fsmn` and `fsmn-quant` models need the `fsmn` extra:
 

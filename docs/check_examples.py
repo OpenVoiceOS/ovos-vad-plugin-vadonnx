@@ -118,6 +118,12 @@ table = {r[0].strip("`"): r[1] for r in rows("README.md", "Key")}
 check(set(table) == keys, f"README keys {sorted(table)} != code keys {sorted(keys)}")
 check(table.get("model") == f"`{default_model}`",
       f"README default model {table.get('model')} != {default_model}")
+# set by vadonnx when the key is not in the config; the plugin gives them no default
+VADONNX_DEFAULTS = {"threshold": "set by the model", "revision": "set by vadonnx",
+                    "cache_dir": "`$XDG_DATA_HOME/vadonnx`", "signature": "none"}
+for key, default in VADONNX_DEFAULTS.items():
+    check(table.get(key) == default,
+          f"README default {key} is {table.get(key)}, expected {default}")
 
 # entry point and config blocks
 check(list(entry_points) == [PLUGIN], f"entry points are {list(entry_points)}")
@@ -206,6 +212,13 @@ if package:
                     if isinstance(n, ast.BoolOp) and getattr(n.values[0], "id", "") == "providers")
     check(table.get("providers") == f'`["{provider}"]`',
           f"README default providers {table.get('providers')} != {provider}")
+    load = next(n for n in parse(package / "api.py").body
+                if isinstance(n, ast.FunctionDef) and n.name == "load_vad")
+    load_defaults = {a.arg: d for a, d in zip(load.args.kwonlyargs, load.args.kw_defaults)}
+    for key in VADONNX_DEFAULTS:
+        default = load_defaults[key]
+        check(isinstance(default, ast.Constant) and default.value is None,
+              f"vadonnx load_vad gives {key} a default")
     model_result = f"{len(model_rows)} model rows compared with {package}"
 else:
     model_result = "model table not compared: no vadonnx source (set VADONNX_SRC)"
