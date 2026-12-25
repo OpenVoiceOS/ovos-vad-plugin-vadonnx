@@ -1,85 +1,99 @@
 # vadonnx VAD
+<!-- agent-hint
+covers: what the plugin does, install, the config block, the config keys and one Python example
+source: ovos_vad_plugin_vadonnx/__init__.py, pyproject.toml, test/test_plugin.py
+generated: no
+verify: python3 docs/check_examples.py
+see: docs/index.md
+-->
 
-A voice activity detection (VAD) plugin for [OpenVoiceOS](https://github.com/OpenVoiceOS)
-that runs the models of [vadonnx](https://github.com/TigreGotico/vadonnx). VAD tells the
-listener when a chunk of audio contains speech, so the assistant knows when the user
-stops talking.
+This [OpenVoiceOS](https://github.com/OpenVoiceOS) voice activity detection (VAD) plugin
+runs the models of [vadonnx](https://github.com/TigreGotico/vadonnx). A VAD plugin tells
+the listener if a chunk of audio contains speech. The listener uses this answer to find
+the start and the end of your voice command.
 
-One plugin gives access to all vadonnx models. The `model` config key selects the model.
-All models run on ONNX Runtime. PyTorch is not necessary.
+The `model` config key selects the model. The models run on ONNX Runtime, so PyTorch is
+not necessary. The default model, `silero`, comes in the vadonnx package and works offline.
 
 ## Install
 
-```bash
-uv pip install ovos-vad-plugin-vadonnx
-```
-
-The `fsmn` models also need the fbank frontend:
+PyPI has no release of this plugin. Install it from a clone of the repository, in the
+environment that runs OpenVoiceOS:
 
 ```bash
-uv pip install "ovos-vad-plugin-vadonnx[fsmn]"
+git clone https://github.com/OpenVoiceOS/ovos-vad-plugin-vadonnx
+uv pip install --prerelease=allow ./ovos-vad-plugin-vadonnx
 ```
 
-## Usage
+The plugin needs `vadonnx>=0.1.1a1`, and every vadonnx release that meets this requirement
+is a prerelease. `--prerelease=allow` lets uv install prereleases.
 
-Set `ovos-vad-plugin-vadonnx` as the VAD module in your listener config:
+The `fsmn` and `fsmn-quant` models need the `fsmn` extra:
+
+```bash
+uv pip install --prerelease=allow "./ovos-vad-plugin-vadonnx[fsmn]"
+```
+
+## Configuration
+
+Set the plugin as the VAD module in `mycroft.conf`, then restart OpenVoiceOS:
 
 ```json
 {
-    "listener": {
-        "VAD": {
-            "module": "ovos-vad-plugin-vadonnx",
-            "ovos-vad-plugin-vadonnx": {
-                "model": "silero",
-                "threshold": 0.5
-            }
-        }
+  "listener": {
+    "VAD": {
+      "module": "ovos-vad-plugin-vadonnx",
+      "ovos-vad-plugin-vadonnx": {}
     }
+  }
 }
 ```
 
-| key | default | description |
-|-----|---------|-------------|
-| `model` | `silero` | vadonnx model name, local `.onnx` path or URL |
-| `threshold` | model default | minimum speech probability (0 to 1) for a chunk to count as speech |
-| `revision` | registry value | HuggingFace revision of the model file |
-| `cache_dir` | `$XDG_DATA_HOME/vadonnx` | download cache directory |
-| `providers` | CPU | ONNX Runtime execution providers |
-| `signature` | none | IO signature for a custom `.onnx` file |
+Put the keys below in the `ovos-vad-plugin-vadonnx` section. All of them are optional.
 
-The model default threshold is 0.5 for most models and 0.7 for `speechbrain`.
+| Key | Default | Effect |
+|-----|---------|--------|
+| `model` | `silero` | A vadonnx model name, the path of a `.onnx` file, or an `http(s)` URL |
+| `threshold` | set by the model | A chunk is speech when its speech probability is this value or more |
+| `revision` | set by vadonnx | The Hugging Face revision of the model file, for a model that downloads from Hugging Face |
+| `cache_dir` | `$XDG_DATA_HOME/vadonnx` | The download directory. Write a full path, because `~` is not expanded |
+| `providers` | `["CPUExecutionProvider"]` | The list of ONNX Runtime execution providers |
+| `signature` | none | The description of the inputs and outputs of a custom `.onnx` file |
 
-## Models
+The keys that control silence trimming are in
+[Speech detection](docs/speech-detection.md#silence-trimming).
 
-| model | frame | licence | notes |
-|-------|-------|---------|-------|
-| `silero`, `silero-8k` | 32 ms | MIT | in the vadonnx wheel, works offline |
-| `silero-op15` | 32 ms | MIT | opset 15, for older ONNX Runtime versions |
-| `ten` | 16 ms | Apache-2.0 with additional conditions | read the [TEN VAD licence](https://github.com/TEN-framework/ten-vad/blob/main/LICENSE) before use |
-| `fsmn`, `fsmn-quant` | 10 ms | FunASR Model Open Source License | needs the `fsmn` extra. Read the [FunASR model licence](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE) before use |
-| `marblenet`, `marblenet-int8` | 20 ms | NVIDIA Open Model License | multilingual |
-| `speechbrain` | 10 ms | Apache-2.0 | |
-| `pyannote`, `pyannote-int8` | 17 ms | MIT | 10 s analysis window |
+## Example
 
-All models except `silero` and `silero-8k` download on first load. When you use one of
-them, the device must have internet access the first time the listener starts.
+This code loads the default model and checks a chunk of digital silence:
 
-Some models analyze audio in blocks that are longer than one microphone chunk
-(`fsmn` 0.16 s, `marblenet` 0.5 s, `speechbrain` 0.5 s, `pyannote` 10 s). With these models the plugin reports the result of
-the last complete block, so the speech decision comes later. Do not use `pyannote` for
-live listening. A 10 s delay stops the listener from finding the end of speech in time.
+```python
+from ovos_vad_plugin_vadonnx import VadonnxVAD
 
-Run `python -c "import vadonnx; print(vadonnx.list_models())"` to see the models that
-your installed vadonnx version has.
+vad = VadonnxVAD({}, sample_rate=16000)
+print(vad.model_name)                  # silero
+print(vad.threshold)                   # 0.5
+print(vad.is_silence(b"\x00" * 4096))  # True
+```
+
+## Documentation
+
+| Page | What you get there |
+|------|--------------------|
+| [Models](docs/models.md) | Each model, its threshold, its delay, its download and its licence |
+| [Speech detection](docs/speech-detection.md) | How the plugin decides that a chunk is speech, and how it trims silence |
+| [Use from Python](docs/python.md) | The `VadonnxVAD` class and its methods |
+| [VAD plugins in the OVOS technical manual](https://openvoiceos.github.io/beta-technical-manual/vad-plugins/) | What VAD does in OpenVoiceOS, and the other VAD plugins |
 
 ## Related projects
 
 - [vadonnx](https://github.com/TigreGotico/vadonnx), the VAD library that this plugin runs.
-- [ovos-dinkum-listener](https://github.com/OpenVoiceOS/ovos-dinkum-listener), the OVOS listener that loads VAD plugins.
-- [ovos-plugin-manager](https://github.com/OpenVoiceOS/ovos-plugin-manager), defines the `VADEngine` template that this package implements.
+- [ovos-dinkum-listener](https://github.com/OpenVoiceOS/ovos-dinkum-listener), the OpenVoiceOS listener that loads VAD plugins.
+- [ovos-plugin-manager](https://github.com/OpenVoiceOS/ovos-plugin-manager), which defines the `VADEngine` class that this plugin implements.
 - [ovos-vad-plugin-silero](https://github.com/OpenVoiceOS/ovos-vad-plugin-silero), a VAD plugin for the Silero model only.
 
 ## License
 
-Apache-2.0. The model weights keep their upstream licences. See the
+The plugin code is [Apache-2.0](LICENSE). Each model keeps the licence of its source.
+Read [the licence of each model](docs/models.md#model-list) and the
 [vadonnx licensing notes](https://github.com/TigreGotico/vadonnx/blob/dev/docs/licensing.md).
